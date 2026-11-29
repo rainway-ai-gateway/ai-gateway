@@ -12,6 +12,7 @@
 | `report_db_ddl_mysql_upgrade_to_0.0.11.sql` | `bfe_report` | 报表库 v0.7.x → v0.8.0（明细 10 列、聚合 3 列、`logid` 幂等键） |
 | `api_db_ddl_mysql_upgrade_to_0.1.0.sql` | `open_bfe` | 控制面 v0.0.11 → v0.1.0（产品 v0.8.0.0 → v0.9.0.0，删除 `providers.k8s_instance_pool`，**首处 DROP**） |
 | `report_db_ddl_mysql_upgrade_to_0.1.0.sql` | `bfe_report` | 报表库 v0.0.11 → v0.1.0（明细 +2 列缺价信号 `ai_price_miss`/`ai_price_warn`） |
+| `api_db_ddl_mysql_upgrade_to_0.2.0.sql` | `open_bfe` | 控制面 v0.1.0 → v0.2.0（产品 v0.9.0.0 → v0.10.0.0，只新增 `access_log_conf` 一张表，无列变更，幂等） |
 
 命名规则：`<面>_db_ddl_<后端>[_upgrade_to_<schema 版本>].sql`，`<面>` 为 `api`（控制面）或 `report`（报表面），`<后端>` 为 `mysql`。报表库的 Doris 形态不在这里，由 `make sync` 生成到 `conf/doris/`。
 
@@ -35,13 +36,13 @@
 | +1 条 insert | `user_products` `(2, 2)` | 把 demo 绑到 `AI_product`，缺这条产品维度接口一律 402 |
 | +1 条 insert | `epp_instances` `epp-0`（Compose 1 条 / K8s 2 条） | 零配置启动时 EPP 的地址 |
 | ~1 条改写 | `products` 母版的两条 insert 合并为一条，显式 `id=1` 与 `id=2` | `user_products` 硬引用 `id=2`，不能依赖自增顺序 |
-| 其余全部 | `admin` 种子、`pools`、`bfe_clusters`、`route_rules`、`keyrotate_sweep_lock`、42 张表定义 | 与母版逐字一致，不允许有任何偏差 |
+| 其余全部 | `admin` 种子、`pools`、`bfe_clusters`、`route_rules`、`keyrotate_sweep_lock`、43 张表定义 | 与母版逐字一致，不允许有任何偏差 |
 
 这个白名单从 v0.1.0 一直延续到 v0.7.0（当时的 `api_db_ddl.sql` 就是这么写的），v0.8.0 整理目录时被误裁，已按上游母版恢复。
 
 ## 初始化后会自带的数据
 
-`api_db_ddl_mysql.sql` 除了建 42 张表，还会写入一套可直接使用的种子数据。全新安装完成后应当能查到这 7 项，缺任何一项都说明 DDL 被裁过：
+`api_db_ddl_mysql.sql` 除了建 43 张表，还会写入一套可直接使用的种子数据。全新安装完成后应当能查到这 7 项，缺任何一项都说明 DDL 被裁过：
 
 | 表 | 内容 | 说明 |
 |---|---|---|
@@ -98,6 +99,10 @@ docker compose exec -T mysql \
 docker compose exec -T mysql \
     sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
     < conf/db/report_db_ddl_mysql_upgrade_to_0.1.0.sql
+
+docker compose exec -T mysql \
+    sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
+    < conf/db/api_db_ddl_mysql_upgrade_to_0.2.0.sql
 ```
 
 **Kubernetes：**
@@ -110,6 +115,10 @@ kubectl -n ai-gateway-system exec -i deploy/mysql -- \
 kubectl -n ai-gateway-system exec -i deploy/mysql -- \
     sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
     < conf/db/report_db_ddl_mysql_upgrade_to_0.1.0.sql
+
+kubectl -n ai-gateway-system exec -i deploy/mysql -- \
+    sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
+    < conf/db/api_db_ddl_mysql_upgrade_to_0.2.0.sql
 ```
 
 **外部 MySQL：**
@@ -117,6 +126,7 @@ kubectl -n ai-gateway-system exec -i deploy/mysql -- \
 ```bash
 mysql -h<host> -P<port> -u<user> -p < conf/db/api_db_ddl_mysql_upgrade_to_0.1.0.sql
 mysql -h<host> -P<port> -u<user> -p < conf/db/report_db_ddl_mysql_upgrade_to_0.1.0.sql
+mysql -h<host> -P<port> -u<user> -p < conf/db/api_db_ddl_mysql_upgrade_to_0.2.0.sql
 ```
 
 ### 3. 校验
@@ -129,9 +139,14 @@ SELECT COUNT(*) FROM information_schema.columns
 SELECT COUNT(*) FROM information_schema.columns
  WHERE table_schema='bfe_report' AND table_name='bfe_ai_request_log'
    AND column_name='ai_intent_questions_version'; -- 期望 1
+
+SELECT COUNT(*) FROM information_schema.tables
+ WHERE table_schema='open_bfe' AND table_name='access_log_conf'; -- 期望 1
 ```
 
-两条都必须返回 `1`。Compose 的 entrypoint 与 K8s 的 init Job 启动时跑的正是这两条探测，返回 `0` 即 `exit 1` —— 漏升级会直接启动失败，而不是数据面跑着却一行日志都写不进去。
+前两条都必须返回 `1`。Compose 的 entrypoint 与 K8s 的 init Job 启动时跑的正是这两条探测，返回 `0` 即 `exit 1` —— 漏升级会直接启动失败，而不是数据面跑着却一行日志都写不进去。
+
+第三条（`access_log_conf`）没有启动守卫：v0.2.0 缺这张表也能启动，只是访问日志白名单接口报 500，BFE 侧按空白名单运行（即 v0.1.0 的行为）。
 
 ### 4. 启动新版本
 
@@ -140,7 +155,7 @@ SELECT COUNT(*) FROM information_schema.columns
 
 ## 容易踩的点
 
-- **脚本非幂等。** 重复执行会报 `Duplicate column` / `Duplicate key`，属预期，跳过该语句即可。
+- **脚本非幂等——v0.2.0 那个是例外。** 重复执行会报 `Duplicate column` / `Duplicate key`，属预期，跳过该语句即可。`api_db_ddl_mysql_upgrade_to_0.2.0.sql` 只跑 `CREATE TABLE IF NOT EXISTS`，可安全重复执行。
 - **v0.1.0 控制面脚本含一处 DROP COLUMN**（`providers.k8s_instance_pool`），是升级脚本首次破例。该列为只读镜像（系统从 `/k8s_pools` 同步写入，无人工数据），删除不丢业务数据；脚本自带列存在性预检与应急回滚语句。
 - **报表脚本有顺序要求。** 它先把 `NULL` 的 `logid` 回填，再 `MODIFY ... NOT NULL`，并重建 `uk_dedup`；顺序颠倒会报 1138。
 - **`api_keys.api_key_hash` 不由 SQL 填充。** 该值是带应用级 pepper 的 HMAC-SHA256，存量行必须先由外部脚本回填（见控制面脚本末尾「手动步骤」），再切唯一键。

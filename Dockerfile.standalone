@@ -190,6 +190,15 @@ CopyFiles       = ["context_rule.data", "mod_ai_context.conf"]
 ConfAPI         = "/inner-api/v1/configs/ai-context-rule"
 ConfFileName    = "context_rule.data"
 
+# reloader for mod_access_pb3 (access log header whitelists, bfenetworks/bfe#1506)
+[Reloaders.mod_access_pb3]
+BFEReloadAPI    = "/reload/mod_access_pb3"
+ReloadFile      = "mod_access_pb.data"
+CopyFiles       = ["mod_access_pb.data", "mod_access_pb3.conf"]
+[[Reloaders.mod_access_pb3.NormalFileTasks]]
+ConfAPI         = "/inner-api/v1/configs/mod-access-pb"
+ConfFileName    = "mod_access_pb.data"
+
 # # reloader for tls_conf files, detail see https://www.bfe-networks.net/en_us/configuration/tls_conf/server_cert_conf.data/
 # [Reloaders.tls_conf]
 # CopyFiles      = ["client_ca", "client_crl", "server_cert_conf.data", "session_ticket_key.data", "tls_rule_conf.data"]

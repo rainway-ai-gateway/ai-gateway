@@ -14,6 +14,7 @@ during a normal install — the two full DDLs are picked up automatically, and t
 | `report_db_ddl_mysql_upgrade_to_0.0.11.sql` | `bfe_report` | Migrates a v0.7.x report schema to v0.8.0 (10 detail columns, 3 aggregate columns, `logid` dedup key). |
 | `api_db_ddl_mysql_upgrade_to_0.1.0.sql` | `open_bfe` | Migrates a v0.0.11 control plane to v0.1.0 (product v0.8.0.0 → v0.9.0.0, drops `providers.k8s_instance_pool`, **first DROP**). |
 | `report_db_ddl_mysql_upgrade_to_0.1.0.sql` | `bfe_report` | Migrates a v0.0.11 report schema to v0.1.0 (detail +2 price-miss columns `ai_price_miss`/`ai_price_warn`). |
+| `api_db_ddl_mysql_upgrade_to_0.2.0.sql` | `open_bfe` | Migrates a v0.1.0 control plane to v0.2.0 (product v0.9.0.0 → v0.10.0.0, adds the `access_log_conf` table only — no column change, idempotent). |
 
 Naming: `<plane>_db_ddl_<backend>[_upgrade_to_<schema version>].sql`, where
 `<plane>` is `api` (control plane) or `report`, and `<backend>` is `mysql`.
@@ -47,7 +48,7 @@ enforces it — one row more or less fails the check.
 | +1 insert | `user_products` `(2, 2)` | Binds demo to `AI_product`; without it every product-scoped call answers 402 |
 | +1 insert | `epp_instances` `epp-0` (one row on Compose, two on K8s) | EPP address for a zero-config start |
 | ~1 rewrite | the master's two `products` inserts merged into one with explicit `id=1` and `id=2` | `user_products` references `id=2` literally, so it cannot rely on auto-increment |
-| everything else | the `admin` seed, `pools`, `bfe_clusters`, `route_rules`, `keyrotate_sweep_lock`, all 42 table definitions | Byte-identical to the master, no deviation allowed |
+| everything else | the `admin` seed, `pools`, `bfe_clusters`, `route_rules`, `keyrotate_sweep_lock`, all 43 table definitions | Byte-identical to the master, no deviation allowed |
 
 This whitelist has been in place since v0.1.0 through v0.7.0 (that is exactly how
 `api_db_ddl.sql` was written then). It was trimmed by accident while reorganizing
@@ -55,7 +56,7 @@ the directory for v0.8.0 and has been restored from the master.
 
 ## What a fresh install already contains
 
-`api_db_ddl_mysql.sql` creates 42 tables and seeds a working default dataset.
+`api_db_ddl_mysql.sql` creates 43 tables and seeds a working default dataset.
 After a fresh install these seven items must be present; a missing one means the
 DDL was trimmed.
 
@@ -123,6 +124,10 @@ docker compose exec -T mysql \
 docker compose exec -T mysql \
     sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
     < conf/db/report_db_ddl_mysql_upgrade_to_0.1.0.sql
+
+docker compose exec -T mysql \
+    sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
+    < conf/db/api_db_ddl_mysql_upgrade_to_0.2.0.sql
 ```
 
 **Kubernetes:**
@@ -135,6 +140,10 @@ kubectl -n ai-gateway-system exec -i deploy/mysql -- \
 kubectl -n ai-gateway-system exec -i deploy/mysql -- \
     sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
     < conf/db/report_db_ddl_mysql_upgrade_to_0.1.0.sql
+
+kubectl -n ai-gateway-system exec -i deploy/mysql -- \
+    sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' \
+    < conf/db/api_db_ddl_mysql_upgrade_to_0.2.0.sql
 ```
 
 **External MySQL:**
@@ -142,6 +151,7 @@ kubectl -n ai-gateway-system exec -i deploy/mysql -- \
 ```bash
 mysql -h<host> -P<port> -u<user> -p < conf/db/api_db_ddl_mysql_upgrade_to_0.1.0.sql
 mysql -h<host> -P<port> -u<user> -p < conf/db/report_db_ddl_mysql_upgrade_to_0.1.0.sql
+mysql -h<host> -P<port> -u<user> -p < conf/db/api_db_ddl_mysql_upgrade_to_0.2.0.sql
 ```
 
 ### 3. Verify
@@ -154,11 +164,17 @@ SELECT COUNT(*) FROM information_schema.columns
 SELECT COUNT(*) FROM information_schema.columns
  WHERE table_schema='bfe_report' AND table_name='bfe_ai_request_log'
    AND column_name='ai_intent_questions_version'; -- expect 1
+
+SELECT COUNT(*) FROM information_schema.tables
+ WHERE table_schema='open_bfe' AND table_name='access_log_conf'; -- expect 1
 ```
 
-Both must return `1`. The Compose entrypoint and the Kubernetes init Job run
-exactly these two probes at startup and `exit 1` when either returns `0`, so a
-missed upgrade fails fast instead of producing a data plane that logs nothing.
+The first two must return `1`. The Compose entrypoint and the Kubernetes init
+Job run exactly these two probes at startup and `exit 1` when either returns
+`0`, so a missed upgrade fails fast instead of producing a data plane that logs
+nothing. The third (`access_log_conf`) has no startup guard: v0.2.0 starts
+without it, but the access-log whitelist endpoints answer 500 and BFE keeps
+collecting no headers (the v0.1.0 behaviour).
 
 ### 4. Start the new version
 
@@ -169,8 +185,10 @@ state by the guard, delete it so it re-runs after the migration:
 
 ## Things that bite
 
-- **Not idempotent.** Re-running a script reports `Duplicate column` /
-  `Duplicate key` errors. That is expected; skip those statements.
+- **Not idempotent — except the v0.2.0 one.** Re-running a script reports
+  `Duplicate column` / `Duplicate key` errors; that is expected, skip those
+  statements. `api_db_ddl_mysql_upgrade_to_0.2.0.sql` is the exception: it only
+  runs `CREATE TABLE IF NOT EXISTS`, so it is safe to re-run.
 - **The v0.1.0 control-plane script contains one DROP COLUMN**
   (`providers.k8s_instance_pool`) — the first in upgrade-script history. The
   column was a read-only mirror (written by the system from `/k8s_pools`, no

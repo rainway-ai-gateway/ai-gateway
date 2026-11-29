@@ -1,5 +1,55 @@
 # Changelog
 
+## [v0.10.0.0] — 2026-11-29
+
+Component refresh: BFE v1.10.0, ai-gateway-api v0.2.0, Dashboard v0.2.0, conf-agent v0.1.0. EPP v0.3.0, log-reader v1.6.0, observability v0.1.0 and the AI Gateway Controller v1.1.0 are unchanged.
+
+### Updated Components
+
+| Component | Version |
+|---|---|
+| BFE | [v1.10.0](https://github.com/bfenetworks/bfe/releases/tag/v1.10.0) |
+| AI Gateway API | [v0.2.0](https://github.com/rainway-ai-gateway/ai-gateway-api/releases/tag/v0.2.0) |
+| Dashboard | [v0.2.0](https://github.com/rainway-ai-gateway/ai-gateway-web/releases/tag/v0.2.0) |
+| conf-agent | [v0.1.0](https://github.com/rainway-ai-gateway/conf-agent/releases/tag/v0.1.0) |
+| AI Gateway EPP | [v0.3.0](https://github.com/rainway-ai-gateway/ai-gateway-epp/releases/tag/v0.3.0) (unchanged) |
+| AI Gateway Controller | [v1.1.0](https://github.com/rainway-ai-gateway/ai-gateway-controller/releases/tag/v1.1.0) (unchanged) |
+| Log Reader | [v1.6.0](https://github.com/rainway-ai-gateway/log-reader/releases/tag/v1.6.0) (unchanged) |
+| Observability | [v0.1.0](https://github.com/rainway-ai-gateway/ai-gateway-observability/releases/tag/v0.1.0) (unchanged) |
+
+### Added
+
+- **Access-log header whitelist** (bfe#1506): `mod_access_pb3` now collects request/response headers named in the new `mod_access_pb.data` config into the existing proto fields `req_headers`(55) / `res_headers`(158). Control plane is the new singleton table `access_log_conf` served by `GET/PUT /open-api/v1/access-log/config` (names canonicalized case-insensitively; `Authorization` / `Proxy-Authorization` rejected; `Cookie` allowed with a warn audit) and exported on the new InnerAPI topic `/inner-api/v1/configs/mod-access-pb`. Delivery is conf-agent → BFE via the new `mod_access_pb3` Reloader and `GET /reload/mod_access_pb3`. Dashboard v0.2.0 adds the `/access-log` page (view/edit dual mode).
+  - **Zero-config compatible.** `DataConfPath` is optional and a missing data file is tolerated at startup (module runs with empty whitelists), so a deployment that never touches the new page keeps the v0.9.0.0 behaviour.
+  - Header names are canonicalized at load time, multi-values joined with `,`, values truncated to 2048 bytes to match the downstream Doris column width.
+  - The field pair already existed in the access-log proto and in both report schemas (`req_headers` / `res_headers`), so **no table change is needed** on the report side.
+- **Per-Key concurrent session limit** (bfe#1440): `llm_config.max_concurrency_per_key` per cluster (api v0.2.0), exported as `AIConf.MaxConcurrencyPerKey` (bfe v1.10.0) — a cap on distinct client sessions (`ClientKeyId`) per upstream Key, enforced through the `[AIKeyAffinity]` Redis handle as a global ZSet slot set (Lua). Occupancy mirrors the session-affinity lifecycle; a full cap rotates like a 429 without penalties and synthesizes `NO_AVAILABLE_KEY`, so cluster fallback keeps working. `0` (default) = unlimited; Redis failures fail open. New counters `ReqAiKeyConcurrencyLimited` / `ReqAiKeyConcurrencyRedisErr`.
+
+### Changed
+
+- **AI route fallback chain widened** (bfe v1.10.0): attempts are now `[selected target] + [remaining targets by weight desc] + [fallbacks]`, deduplicated by `(cluster_name, model)`. Multi-target rules degrade across their own clusters before reaching the configured fallbacks. Behaviour change only for rules with more than one target.
+- **Primary error wins on total failure** (bfe v1.10.0): when the whole attempt chain fails the client receives the primary (target-selected) attempt's error instead of the last attempt's, so a fallback's `model_not_found` no longer masks the primary path's real fault. Pure transport errors on the primary (no response at all) keep the last attempt's result; upstream error normalization consequently uses the primary cluster's config.
+- **Control-plane schema**: v0.2.0 adds the `access_log_conf` table only — no column change, no DROP, no data migration. Fresh-install DDL is now 43 tables (`conf/db/api_db_ddl_mysql.sql` and the `mysql-init` ConfigMap both regenerated from the upstream master).
+- **Released `conf-agent.toml` now carries 11 Reloaders.** Both hand-maintained copies (the `conf-agent-config` ConfigMap and the heredoc inside `Dockerfile.standalone`) gained `[Reloaders.mod_access_pb3]`; without it the access-log whitelist never reaches BFE even though the control plane and BFE both support it.
+- Shipped `conf/bfe.conf` is **unchanged**: the upstream v1.9.0 → v1.10.0 template diff is empty (the `DataConfPath` line lives in `mod_access_pb3.conf`, which ships in the bfe image and is not overridden by this repo).
+- Shipped `conf/ai_gateway_api.toml` is **unchanged**: the upstream v0.1.0 → v0.2.0 template diff is empty.
+- Dashboard v0.2.0 is pulled by the api image build (`DASHBOARD_VERSION`), not listed in `VERSIONS.yaml`; `static/version.txt` in the image now reads `0.2.0`.
+
+### Fixed (component-level highlights)
+
+- **CWE-863 in `mod_ai_token_auth`** (bfe v1.10.0): the subnet gate accepted a key when *either* `ClientAddr` or `RemoteAddr` was in the allowed subnet, so in a `mod_trust_clientip` deployment an out-of-subnet client could slip through an in-subnet reverse-proxy peer. The check now decides by `ClientAddr` alone when available and only falls back to the peer address when there is none.
+- API v0.2.0 carries the v0.1.0 fix set: report TTFT/TPOT convergence to the streaming caliber, quota overage no longer clamped at zero, default pagination backfill, 405 `Allow` header, per-resource serialization of rule-set whole-replace, and a batch of validation hardening.
+
+### Upgrade
+
+- From v0.9.0.0: run `conf/db/api_db_ddl_mysql_upgrade_to_0.2.0.sql`. It only creates the `access_log_conf` table (`CREATE TABLE IF NOT EXISTS`, idempotent) — there is no report-side script this release.
+- From v0.8.0.0 or earlier: run the v0.9.0.0 chain first (control plane then report), then the script above.
+- Fresh installs need no manual step; both databases initialize from the full DDLs under `conf/db/`.
+- **`mysql-init-job` has no guard for `access_log_conf`.** v0.2.0 starts without the table (the whitelist endpoints answer 500, BFE collects no headers); the upgrade is a separate manual step as usual.
+- **conf-agent v0.1.0 is configuration-only.** If you maintain your own `conf-agent.toml` instead of using the shipped one, merge the `[Reloaders.mod_access_pb3]` block by hand — Reloaders are map-driven, so nothing else changes.
+- Kubernetes: ConfigMap `subPath` mounts do not hot-reload — `kubectl rollout restart` the bfe / api deployments after applying (`log-reader` unchanged, no restart needed).
+
+
 ## [v0.9.0.0] — 2026-11-15
 
 Component refresh: BFE v1.9.0, ai-gateway-api v0.1.0, log-reader v1.6.0, Dashboard v0.1.0, observability v0.1.0. EPP v0.3.0, conf-agent v0.0.8 and the AI Gateway Controller v1.1.0 are unchanged.
