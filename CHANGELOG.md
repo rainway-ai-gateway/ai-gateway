@@ -1,5 +1,37 @@
 # Changelog
 
+## [v0.10.0.1] — 2026-12-04
+
+Kubernetes manifest hotfix on top of v0.10.0.0. No component changed, no image was rebuilt — `ai-gateway:v0.10.0.1` is the same multi-arch index as `v0.10.0.0` (`sha256:cdc3fadfbc5ca2aa2323d957b2eee2b90552de6fac6d8ca87abec38aa0079e6d`). Only `kubernetes/` is affected; Docker Compose deployments need no action.
+
+### Fixed
+
+- **`epp` StatefulSet mounted a TLS certificate that EPP v0.3.0 no longer needs** (`kubernetes/deploy/ai-gateway-epp-deploy.yaml`). The manifest still carried the `epp-tls` ConfigMap, the `AI_GATEWAY_EPP_TLS_CERT` / `AI_GATEWAY_EPP_TLS_KEY` env vars and their `subPath` mounts. EPP v0.3.0 serves the ext-proc gRPC channel in plaintext by default, so the mounts were dead weight — and the self-signed certificate they carried shipped in the repository. All four pieces are removed; the container now runs with `TZ`, `AI_GATEWAY_API_ADDR`, `AI_GATEWAY_API_TOKEN` and `AI_GATEWAY_EPP_GROUP` only. Deployments that need TLS can still set the two env vars themselves.
+- **Demo backend Service carried the retired discovery label** (`kubernetes/deploy/llm-d-inference-sim-deploy.yaml`). It used `bfe-product: AI_product`, which the retired `bfe-service-controller` read. The AI Gateway Controller v1.1.0 filters on `ai-gateway-api-name` instead (`internal/controllers/filter/label.go`), so the label was never matched. Renamed to `ai-gateway-api-name`. The image is untouched.
+
+### Documentation
+
+- `kubernetes/README.md`, `kubernetes/README_CN.md`, `kubernetes/BUILD_GUIDE.md`, `kubernetes/BUILD_GUIDE_CN.md` and `AGENTS.md` still documented `bfe-product: AI_product` as the required backend-Service label. All 12 occurrences corrected to `ai-gateway-api-name`, together with the surrounding wording (it described `service-controller`, which no longer exists), the sample image list (was pinned at bfe v1.8.4 / api v0.0.6 / service-controller v1.0.0) and the log-collection selector (`app=service-controller` → `app.kubernetes.io/name=bfe-ai-gateway-controller`).
+- The EPP row in the README manifest table no longer claims a TLS ConfigMap is deployed.
+
+### Upgrade
+
+Kubernetes only:
+
+```bash
+kubectl apply -k kubernetes/
+```
+
+This rolls the `epp` StatefulSet (the pod template changed) and updates the demo backend Service label. The `epp-tls` ConfigMap that v0.10.0.0 created is **not** removed by `apply` — delete it by hand if you deployed it:
+
+```bash
+kubectl -n ai-gateway-system delete configmap epp-tls
+```
+
+The label rename only matters if you run the demo backend with the AI Gateway Controller. `apply` produces an update event on the Service, which the label filter now passes, so the controller reconciles the pool on its own — no extra step. Note that renaming a label does not delete a pool that was created earlier: only deleting the Service runs the finalizer.
+
+No database change, no configuration change, no API change.
+
 ## [v0.10.0.0] — 2026-11-29
 
 Component refresh: BFE v1.10.0, ai-gateway-api v0.2.0, Dashboard v0.2.0, conf-agent v0.1.0. EPP v0.3.0, log-reader v1.6.0, observability v0.1.0 and the AI Gateway Controller v1.1.0 are unchanged.

@@ -1,4 +1,4 @@
-version: v0.10.0.0
+version: v0.10.0.1
 components:
   bfe:
     version: v1.10.0

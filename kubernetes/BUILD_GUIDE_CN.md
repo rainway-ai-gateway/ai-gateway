@@ -434,9 +434,9 @@ make docker-push REGISTRY=<your-registry>
 
 **后端服务注解要求**:
 
-Service Controller 通过监听 Kubernetes Service 的 **labels** 来发现后端服务，并将符合条件的服务同步到 AI Gateway 控制面。
+AI Gateway Controller 通过监听 Kubernetes Service 的 **labels** 来发现后端服务，并将符合条件的服务同步到 AI Gateway 控制面。
 
-要让 Service Controller 发现并注册您的后端服务，Service 必须满足以下要求：
+要让 AI Gateway Controller 发现并注册您的后端服务，Service 必须满足以下要求：
 
 ```yaml
 apiVersion: v1
@@ -444,7 +444,7 @@ kind: Service
 metadata:
   name: <service-name>
   labels:
-    bfe-product: AI_product      # 必须：固定值（见下方说明）
+    ai-gateway-api-name: AI_product   # 必须：值需与控制器的 -ai-gateway-api-name 一致
 spec:
   ports:
     - name: http                 # 必须：端口必须有命名（name 字段）
@@ -453,13 +453,12 @@ spec:
 ```
 
 **注解说明**:
-- `bfe-product`: **必填且固定值为 `AI_product`**
-  - AI Gateway 控制面在数据库初始化时默认创建一个固定的产品线 `AI_product`
-  - 目前 AI Gateway 不提供在 Dashboard 中创建新产品线的功能
-  - 因此所有后端 Service 必须使用 `bfe-product: AI_product` 这个固定值
-  - Service Controller 将发现的所有 Service 同步到这个 `AI_product` 产品线
+- `ai-gateway-api-name`: **必填**
+  - 值需与控制器启动参数 `-ai-gateway-api-name` 一致。随包清单 `deploy/ai-gateway-controller-deploy.yaml`
+    以 `-ai-gateway-api-name=*` 启动，表示匹配任意值；改成具体名字即可把发现范围收窄到该值。
+  - 控制器按**标签名**过滤，缺这个标签的 Service 一律跳过（带其他标签无效）。
 - `spec.ports[].name`: **必填**，端口必须有名称
-  - Service Controller 仅同步有命名的端口
+  - 控制器仅同步有命名的端口
   - 命名可以是任意字符串，如 `http`、`https`、`grpc` 等
 
 ---
@@ -651,7 +650,7 @@ metadata:
   name: vllm-llama3-8b-instruct-svc
   namespace: default
   labels:
-    bfe-product: AI_product  # 必须：Service Controller 依赖此标签发现服务
+    ai-gateway-api-name: AI_product  # 必须：控制器依赖此标签发现服务
 spec:
   ports:
     - name: http             # 必须：端口必须命名
@@ -727,22 +726,22 @@ kubectl get pods -n ai-gateway-system -l app=redis
 - MySQL/Redis 未就绪或连接信息不匹配（使用外部数据库时更常见）
 - 未执行数据库初始化脚本（外部 MySQL 场景）
 
-### 3) Service Controller 未发现/同步示例后端服务
+### 3) AI Gateway Controller 未发现/同步示例后端服务
 
 ```bash
 # Service 是否有 Endpoints
 kubectl get endpoints vllm-llama3-8b-instruct-svc -n default
 
-# Service 是否带有固定标签
+# Service 是否带有发现标签
 kubectl get svc vllm-llama3-8b-instruct-svc -n default -o yaml | grep -A3 "labels:"
 
-# Service Controller 日志
-kubectl logs -n ai-gateway-system -l app=service-controller --tail=200
+# 控制器日志
+kubectl logs -n ai-gateway-system -l app.kubernetes.io/name=bfe-ai-gateway-controller --tail=200
 ```
 
 检查点：
-- 后端 Service 必须带 `bfe-product: AI_product`
-- Service Controller 的监听 namespace 必须覆盖示例后端服务所在的 `default`（本项目清单默认监听 `default`）
+- 后端 Service 必须带 `ai-gateway-api-name`，且值需与控制器的 `-ai-gateway-api-name` 一致（`*` 匹配任意）
+- 控制器的监听 namespace 必须覆盖示例后端服务所在的 `default`（随包清单以 `-namespace=*` 启动）
 
 ### 4) BFE 访问返回 500
 
@@ -764,7 +763,7 @@ mkdir -p /tmp/ai-gateway-logs
 # 收集各组件日志
 kubectl logs -n ai-gateway-system -l app=bfe > /tmp/ai-gateway-logs/bfe.log
 kubectl logs -n ai-gateway-system -l app=ai-gateway-api > /tmp/ai-gateway-logs/api.log
-kubectl logs -n ai-gateway-system -l app=service-controller > /tmp/ai-gateway-logs/controller.log
+kubectl logs -n ai-gateway-system -l app.kubernetes.io/name=bfe-ai-gateway-controller > /tmp/ai-gateway-logs/controller.log
 kubectl logs -n ai-gateway-system -l app=mysql > /tmp/ai-gateway-logs/mysql.log
 kubectl logs -n ai-gateway-system -l app=redis > /tmp/ai-gateway-logs/redis.log
 

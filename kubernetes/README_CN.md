@@ -12,7 +12,7 @@
 - **EPP**（ai-gateway-epp）：多集群调度，连接控制面 InnerAPI
 - **控制面**（ai-gateway-api）：策略/配置下发接口
 - **基础依赖**（MySQL、Redis、Kafka）：为控制面提供存储与消息服务
-- ~~**服务发现**（service-controller）：发现并同步后端服务~~ — 暂未启用，正在重构中
+- **服务发现**（ai-gateway-controller）：发现带标签的后端 Service，并把其端点写入控制面
 - **示例后端**（llm-d inference simulator）：验证路由
 
 可选可观测栈（单独部署在 `default` 命名空间）：
@@ -41,13 +41,13 @@
 | `kustomization.yaml` | Kustomize 资源汇总与镜像覆盖 |
 | `bfe-configmap.yaml` | BFE 配置（bfe.conf、conf-agent.toml、log-reader 配置） |
 | `bfe-deploy.yaml` | BFE 数据面 Deployment（单容器内含 bfe + conf-agent + log-reader） |
-| `ai-gateway-epp-deploy.yaml` | EPP StatefulSet（2 副本） + Headless Service + TLS ConfigMap |
+| `ai-gateway-epp-deploy.yaml` | EPP StatefulSet（2 副本） + Headless Service |
 | `ai-gateway-configmap.yaml` | AI Gateway API 配置（DB/Redis、鉴权） |
 | `ai-gateway-deploy.yaml` | AI Gateway API Deployment 与 Service |
 | `mysql-deploy.yaml` | MySQL（Deployment、Service、初始化 ConfigMap、初始化 Job） |
 | `redis-deploy.yaml` | Redis Deployment 与 Service |
 | `kafka-deploy.yaml` | Kafka（StatefulSet、KRaft 单节点、Service） |
-| `service-controller-deploy.yaml` | 服务发现控制器（已在 `kustomization.yaml` 中注释，重构中暂未启用） |
+| `ai-gateway-controller-deploy.yaml` | AI Gateway Controller：服务发现并写入控制面 |
 | `llm-d-inference-sim-deploy.yaml` | 示例后端推理模拟服务（单独 apply） |
 | `doris.yaml` | Doris FE + BE + 初始化 Job（单独 apply，可选） |
 | `grafana.yaml` | Grafana + 预配看板（单独 apply，可选） |
@@ -68,13 +68,16 @@
 images:
   - name: ghcr.io/bfenetworks/bfe
     newName: ghcr.io/your-org/bfe
-    newTag: v1.8.4
+    newTag: v1.10.0
   - name: ghcr.io/rainway-ai-gateway/ai-gateway-api
     newName: ghcr.io/your-org/ai-gateway-api
-    newTag: v0.0.6
-  - name: ghcr.io/bfenetworks/service-controller
-    newName: ghcr.io/your-org/service-controller
-    newTag: v1.0.0
+    newTag: v0.2.0
+  - name: ghcr.io/rainway-ai-gateway/ai-gateway-epp
+    newName: ghcr.io/your-org/ai-gateway-epp
+    newTag: v0.3.0
+  - name: ghcr.io/rainway-ai-gateway/ai-gateway-controller
+    newName: ghcr.io/your-org/ai-gateway-controller
+    newTag: v1.1.0
 ```
 
 ### 2. 一键部署
@@ -83,7 +86,7 @@ images:
 kubectl apply -k .
 ```
 
-部署：bfe（含 conf-agent + log-reader）、ai-gateway-epp、ai-gateway-api（含 Dashboard）、mysql、redis、kafka。service-controller 已在 `kustomization.yaml` 中注释（重构中暂未启用）。
+部署：bfe（含 conf-agent + log-reader）、ai-gateway-epp、ai-gateway-api（含 Dashboard）、ai-gateway-controller、mysql、redis、kafka。
 
 ### 3. 部署测试服务（可选）
 
@@ -195,7 +198,7 @@ PVC 未加入 `kustomization.yaml`，因此 `kubectl delete -k .` 不会删除�
 
 ## 后端服务要求
 
-Service Controller 通过监听 Kubernetes Service 的标签来发现后端服务：
+AI Gateway Controller 通过监听 Kubernetes Service 的标签来发现后端服务：
 
 ```yaml
 apiVersion: v1
@@ -203,7 +206,7 @@ kind: Service
 metadata:
   name: <service-name>
   labels:
-    bfe-product: AI_product  # 必须：固定值
+    ai-gateway-api-name: AI_product  # 必须：值需与控制器的 -ai-gateway-api-name 一致
 spec:
   ports:
     - name: http             # 必须：端口必须命名
@@ -211,7 +214,7 @@ spec:
       targetPort: 80
 ```
 
-- `bfe-product`：必须为 `AI_product`
+- `ai-gateway-api-name`：必填，值需与控制器启动参数 `-ai-gateway-api-name` 一致；随包清单里该参数为 `*`，表示匹配任意值。控制器是按**标签名**过滤的，Service 缺这个标签就不会被发现。
 - `spec.ports[].name`：必填，可为任意有意义的名称（http、https、grpc 等）
 
 ## 清理

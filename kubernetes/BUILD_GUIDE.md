@@ -413,7 +413,7 @@ Key args in `examples/service-controller-endpoints.yaml`:
 
 ### Backend Service Requirements
 
-Service Controller discovers backend services by watching Kubernetes Service **labels** and will sync eligible services into the AI Gateway control plane.
+The AI Gateway Controller discovers backend services by watching Kubernetes Service **labels** and will sync eligible services into the AI Gateway control plane.
 
 To be discovered and registered, a backend Service must meet all of these:
 
@@ -424,7 +424,7 @@ metadata:
   name: <service-name>
   namespace: <namespace>
   labels:
-    bfe-product: AI_product  # required: fixed value
+    ai-gateway-api-name: AI_product  # required: must match the controller's -ai-gateway-api-name
 spec:
   ports:
     - name: http             # required: port name must be set
@@ -433,13 +433,13 @@ spec:
 ```
 
 Notes:
-- `bfe-product`: **required and must be exactly `AI_product`**
-  - The control plane creates a fixed product line named `AI_product` during DB initialization.
-  - Currently the Dashboard does not support creating new product lines.
-  - Therefore all backend Services must use `bfe-product: AI_product`.
-  - Service Controller syncs discovered Services into this `AI_product` product line.
+- `ai-gateway-api-name`: **required**
+  - The value must equal the controller's `-ai-gateway-api-name` flag. The shipped manifest
+    (`deploy/ai-gateway-controller-deploy.yaml`) starts the controller with `-ai-gateway-api-name=*`,
+    so any value is accepted; set the flag to a concrete name to scope discovery to one value.
+  - A Service without this label is filtered out, regardless of any other label.
 - `spec.ports[].name`: **required**
-  - Service Controller only syncs ports that have a `name`.
+  - The controller only syncs ports that have a `name`.
   - The name can be anything meaningful: `http`, `https`, `grpc`, etc.
 
 ---
@@ -626,7 +626,7 @@ metadata:
   name: vllm-llama3-8b-instruct-svc
   namespace: default
   labels:
-    bfe-product: AI_product  # required: Service Controller uses this to discover
+    ai-gateway-api-name: AI_product  # required: the controller uses this label to discover
 spec:
   ports:
     - name: http             # required: port must be named
@@ -697,22 +697,22 @@ Common causes:
 - MySQL/Redis is not ready or connection settings are incorrect (more likely when using external DB)
 - DB init script was not applied (external MySQL scenario)
 
-### 3) Service Controller does not discover/sync the demo backend service
+### 3) The AI Gateway Controller does not discover/sync the demo backend service
 
 ```bash
 # Does the Service have Endpoints?
 kubectl get endpoints vllm-llama3-8b-instruct-svc -n default
 
-# Does the Service have the required fixed label?
+# Does the Service carry the discovery label?
 kubectl get svc vllm-llama3-8b-instruct-svc -n default -o yaml | grep -A3 "labels:"
 
-# Service Controller logs
-kubectl logs -n ai-gateway-system -l app=service-controller --tail=200
+# Controller logs
+kubectl logs -n ai-gateway-system -l app.kubernetes.io/name=bfe-ai-gateway-controller --tail=200
 ```
 
 Checkpoints:
-- The backend Service must include `bfe-product: AI_product`.
-- Service Controller’s watched namespace must include `default` (this repo’s demo manifests watch `default`).
+- The backend Service must include `ai-gateway-api-name`, and its value must match the controller's `-ai-gateway-api-name` (`*` matches any).
+- The controller’s watched namespace must include `default` (the shipped manifest runs with `-namespace=*`).
 
 ### 4) BFE returns 500
 
@@ -734,7 +734,7 @@ mkdir -p /tmp/ai-gateway-logs
 # Collect component logs
 kubectl logs -n ai-gateway-system -l app=bfe > /tmp/ai-gateway-logs/bfe.log
 kubectl logs -n ai-gateway-system -l app=ai-gateway-api > /tmp/ai-gateway-logs/api.log
-kubectl logs -n ai-gateway-system -l app=service-controller > /tmp/ai-gateway-logs/controller.log
+kubectl logs -n ai-gateway-system -l app.kubernetes.io/name=bfe-ai-gateway-controller > /tmp/ai-gateway-logs/controller.log
 kubectl logs -n ai-gateway-system -l app=mysql > /tmp/ai-gateway-logs/mysql.log
 kubectl logs -n ai-gateway-system -l app=redis > /tmp/ai-gateway-logs/redis.log
 

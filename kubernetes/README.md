@@ -12,7 +12,7 @@ This deployment demonstrates the interaction of several key components in the `a
 - **Control plane** (ai-gateway-api): configuration/policy delivery API
 - **Endpoint Picker** (epp / ai-gateway-epp): multi-cluster endpoint discovery, health-aware routing via gRPC ext-proc protocol
 - **Base dependencies** (MySQL, Redis, Kafka): storage and messaging services
-- ~~**Service discovery** (service-controller): discovers and syncs backend services~~ — temporarily disabled, pending refactor
+- **Service discovery** (ai-gateway-controller): discovers labelled backend Services and writes their endpoints into the control plane
 - **Demo backend** (llm-d inference simulator): validates routing
 
 Optional observability stack (applied separately to `default` namespace):
@@ -41,13 +41,13 @@ Optional observability stack (applied separately to `default` namespace):
 | `kustomization.yaml` | Kustomize resource aggregation and image overrides |
 | `bfe-configmap.yaml` | BFE config (bfe.conf, conf-agent.toml, log-reader config) |
 | `bfe-deploy.yaml` | BFE data plane Deployment (bfe + conf-agent + log-reader in single container) |
-| `ai-gateway-epp-deploy.yaml` | EPP StatefulSet (2 replicas) + headless Service + TLS ConfigMap |
+| `ai-gateway-epp-deploy.yaml` | EPP StatefulSet (2 replicas) + headless Service |
 | `ai-gateway-configmap.yaml` | AI Gateway API configuration (DB/Redis, auth) |
 | `ai-gateway-deploy.yaml` | AI Gateway API Deployment and Service |
 | `mysql-deploy.yaml` | MySQL (Deployment, Service, init ConfigMap, init Job) |
 | `redis-deploy.yaml` | Redis Deployment and Service |
 | `kafka-deploy.yaml` | Kafka (StatefulSet, KRaft single-node, Service) |
-| `service-controller-deploy.yaml` | Service discovery controller (commented out in `kustomization.yaml` — pending refactor) |
+| `ai-gateway-controller-deploy.yaml` | AI Gateway Controller: Service discovery into the control plane |
 | `llm-d-inference-sim-deploy.yaml` | Demo backend inference simulator (apply separately) |
 | `doris.yaml` | Doris FE + BE + init Job (apply separately, optional) |
 | `grafana.yaml` | Grafana + pre-provisioned dashboard (apply separately, optional) |
@@ -68,13 +68,16 @@ To use custom image addresses or versions, modify `images:` in `kustomization.ya
 images:
   - name: ghcr.io/bfenetworks/bfe
     newName: ghcr.io/your-org/bfe
-    newTag: v1.8.4
+    newTag: v1.10.0
   - name: ghcr.io/rainway-ai-gateway/ai-gateway-api
     newName: ghcr.io/your-org/ai-gateway-api
-    newTag: v0.0.6
-  - name: ghcr.io/bfenetworks/service-controller
-    newName: ghcr.io/your-org/service-controller
-    newTag: v1.0.0
+    newTag: v0.2.0
+  - name: ghcr.io/rainway-ai-gateway/ai-gateway-epp
+    newName: ghcr.io/your-org/ai-gateway-epp
+    newTag: v0.3.0
+  - name: ghcr.io/rainway-ai-gateway/ai-gateway-controller
+    newName: ghcr.io/your-org/ai-gateway-controller
+    newTag: v1.1.0
 ```
 
 ### 2. Deploy
@@ -83,7 +86,7 @@ images:
 kubectl apply -k .
 ```
 
-Deploys: bfe (with conf-agent + log-reader), ai-gateway-epp, ai-gateway-api (with Dashboard), mysql, redis, kafka. Service-controller is commented out in `kustomization.yaml` (pending refactor).
+Deploys: bfe (with conf-agent + log-reader), ai-gateway-epp, ai-gateway-api (with Dashboard), ai-gateway-controller, mysql, redis, kafka.
 
 ### 3. Deploy Test Service (Optional)
 
@@ -197,7 +200,7 @@ The demo Doris is a single-node FE + BE deployment with `emptyDir` storage. **Da
 
 ## Backend Service Requirements
 
-Service Controller discovers backend services by watching Kubernetes Service labels:
+The AI Gateway Controller discovers backend services by watching Kubernetes Service labels:
 
 ```yaml
 apiVersion: v1
@@ -205,7 +208,7 @@ kind: Service
 metadata:
   name: <service-name>
   labels:
-    bfe-product: AI_product  # required: fixed value
+    ai-gateway-api-name: AI_product  # required: must match the controller's -ai-gateway-api-name
 spec:
   ports:
     - name: http             # required: port must be named
@@ -213,7 +216,9 @@ spec:
       targetPort: 80
 ```
 
-- `bfe-product`: Must be exactly `AI_product`
+- `ai-gateway-api-name`: Required. Its value must equal the controller's `-ai-gateway-api-name`
+  flag; the shipped manifest uses `*`, which matches any value. The label name itself is what the
+  controller filters on — a Service without it is never discovered.
 - `spec.ports[].name`: Required, any meaningful name (http, https, grpc, etc.)
 
 ## Cleanup

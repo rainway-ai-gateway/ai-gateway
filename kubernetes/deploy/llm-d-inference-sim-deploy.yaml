@@ -57,7 +57,7 @@ metadata:
   namespace: default
   labels:
     app: vllm-llama3-8b-instruct
-    bfe-product: AI_product 
+    ai-gateway-api-name: AI_product 
 
 spec:
   selector:
